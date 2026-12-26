@@ -1,2 +1,143 @@
 classDiagram
     direction TB
+
+    class Domain {
+        +middleware : Middleware
+        +event_queue : EventQueue
+        +scheduler : Scheduler
+        +approvals : ApprovalQueue
+        +peer_link : PeerLink
+        +router : Router
+        +start()
+        +stop()
+    }
+
+    namespace Events {
+        class Event {
+            <<abstract>>
+            +id : String
+            +source : String
+            +target_id : Optional~String~
+            +created_at : datetime
+        }
+        class UserEvent {
+            +content : String
+        }
+        class ScheduleEvent {
+            +trigger_at : datetime
+            +payload : String
+        }
+        class ReportEvent {
+            +from_agent_id : String
+            +summary : String
+        }
+        class SelfCheckEvent {
+            +scope : String
+        }
+        class ApprovalEvent {
+            +approval_id : String
+            +approved : bool
+        }
+        class PeerEvent {
+            +from_node : String
+            +content : String
+        }
+        class EventQueue {
+            +enqueue(event : Event)
+            +popDue(target_id) Optional~Event~
+            +bindDirectRoute(route_key, target_id)
+            +createFuture(event : Event)
+            +updateFuture(event_id, event : Event)
+            +deleteFuture(event_id)
+            +listFuture() List~Event~
+        }
+        class Scheduler {
+            +tick()
+        }
+    }
+
+    namespace Agents {
+        class Agent {
+            <<abstract>>
+            +id : String
+            +name : String
+            +handle(event : Event)
+            +cancel()
+            +close()
+        }
+        class Gig {
+            +prompt : String
+        }
+        class Partner {
+            +bio : String
+            +workstation : Workstation
+            +memory_db : Path
+        }
+        class Router {
+            +reply(content : String)
+        }
+        class Workstation {
+            +path : Path
+            +project_grants : Tuple~Tuple~
+            +grantProject(path, writable)
+            +revokeProject(path)
+        }
+    }
+
+    namespace Facilities {
+        class ApprovalQueue {
+            +submit(requester_id, summary)
+            +resolve(approval_id, approved)
+            +listPending() List
+        }
+        class PeerLink {
+            +node_id : String
+            +send(to_node, content)
+            +receive(raw) PeerEvent
+        }
+        class Middleware {
+            +register(name, source)
+            +emit(source, payload)
+            +requestFeedback(demand)
+            +submitFeedback(demand_id, feedback)
+            +snapshot() Mapping
+        }
+    }
+
+    Domain *-- Middleware : middleware
+    Domain *-- EventQueue : event_queue
+    Domain *-- Scheduler : scheduler
+    Domain *-- ApprovalQueue : approvals
+    Domain *-- PeerLink : peer_link
+    Domain *-- Router : router
+    Domain o-- "0..*" Partner : partners
+    Domain o-- "0..*" Gig : gigs
+
+    UserEvent --|> Event
+    ScheduleEvent --|> Event
+    ReportEvent --|> Event
+    SelfCheckEvent --|> Event
+    ApprovalEvent --|> Event
+    PeerEvent --|> Event
+
+    EventQueue *-- "0..*" Event
+    Scheduler ..> EventQueue : 定时与前置检查命中后投递 ScheduleEvent
+
+    Gig --|> Agent
+    Partner --|> Agent
+    Router --|> Partner
+    Partner *-- Workstation : workstation
+
+    Agent ..> Event : 消费与回流 ReportEvent
+    Router ..> EventQueue : 独占未来事件 CRUD 与直通路由
+    Router ..> Domain : 独占派发 Gig 与管理 Partner 权限
+    Router ..> ApprovalQueue : 发起审批
+    Router ..> PeerLink : 跨节点协同
+    Router ..> Middleware : 经 CliTool 提交正式对外回复
+
+    ApprovalQueue ..> EventQueue : 结算后投递 ApprovalEvent
+    ApprovalQueue ..> Middleware : 推送待人拍板需求
+    PeerLink ..> EventQueue : 验签入站投递 PeerEvent
+    PeerLink ..> ApprovalQueue : 外发策略门禁
+    EventQueue ..> Middleware : 注册并上报队列流转
+    Domain ..> Middleware : 注册并上报代理执行流

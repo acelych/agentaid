@@ -1,6 +1,6 @@
 # AgentAid 开发基线与工程纪律
 
-开展设计、审查或修改文档／代码前，先阅读 [类模型](docs/mmds/agent-class-model.mmd) 与项目设计文档（如 `docs/PHILOSOPHY.md`、公开契约文档等，随架构确立同步补齐）。`docs/mmds/agent-class-model.mmd` 是唯一结构模型基线。
+开展设计、审查或修改文档／代码前，先阅读 [设计契约](docs/AGENTAID.md)、[设计哲学与软件本体论](docs/PHILOSOPHY.md) 与 [类模型](docs/mmds/agent-class-model.mmd)。`docs/AGENTAID.md` 定义公开契约与运行边界，`docs/PHILOSOPHY.md` 阐明核心信条与本体划界，`docs/mmds/agent-class-model.mmd` 是唯一结构模型基线。
 
 遇到设计冲突或确需人工决定的问题，先用[设计议事厅](docs/work/README.md)的 `list` 和 `show` 查重，再用 `create` 提交具体场景、原因和方案。审批由人操作，Agent 不得代批或把讨论当作批准。退回（`comment`）后用 `reply` 在原帖补充；拒绝（`deny`）后停止该案。
 
