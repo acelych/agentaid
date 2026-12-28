@@ -1,66 +1,37 @@
 classDiagram
     direction TB
 
+    class DomainConfig {
+        +domain_id : String
+        +root_dir : Path
+        +workstations_dir : Path
+        +memories_dir : Path
+        +direct_routes : Mapping
+        +peers : Mapping
+        +validate()
+    }
+
     class Domain {
+        +cfg : DomainConfig
         +middleware : Middleware
         +event_queue : EventQueue
         +scheduler : Scheduler
-        +approvals : ApprovalQueue
         +peer_link : PeerLink
         +router : Router
         +start()
         +stop()
     }
 
-    namespace Events {
-        class Event {
-            <<abstract>>
-            +id : String
-            +source : String
-            +target_id : Optional~String~
-            +created_at : datetime
-        }
-        class UserEvent {
-            +content : String
-        }
-        class ScheduleEvent {
-            +trigger_at : datetime
-            +payload : String
-        }
-        class ReportEvent {
-            +from_agent_id : String
-            +summary : String
-        }
-        class SelfCheckEvent {
-            +scope : String
-        }
-        class ApprovalEvent {
-            +approval_id : String
-            +approved : bool
-        }
-        class PeerEvent {
-            +from_node : String
-            +content : String
-        }
-        class EventQueue {
-            +enqueue(event : Event)
-            +popDue(target_id) Optional~Event~
-            +bindDirectRoute(route_key, target_id)
-            +createFuture(event : Event)
-            +updateFuture(event_id, event : Event)
-            +deleteFuture(event_id)
-            +listFuture() List~Event~
-        }
-        class Scheduler {
-            +tick()
-        }
-    }
-
-    namespace Agents {
-        class Agent {
+    namespace Actors {
+        class Actor {
             <<abstract>>
             +id : String
             +name : String
+        }
+        class Human
+        class Agent {
+            <<abstract>>
+            +cfg : DomainConfig
             +handle(event : Event)
             +cancel()
             +close()
@@ -84,60 +55,102 @@ classDiagram
         }
     }
 
-    namespace Facilities {
-        class ApprovalQueue {
-            +submit(requester_id, summary)
-            +resolve(approval_id, approved)
-            +listPending() List
+    namespace Events {
+        class Event {
+            <<abstract>>
+            +id : String
+            +name : String
+            +description : String
+            +executor : Optional~Actor~
+            +trigger_at : Optional~datetime~
+            +parent_id : Optional~String~
+            +created_at : datetime
         }
+        class SimplexEvent {
+            +source : String
+        }
+        class DuplexEvent {
+            <<abstract>>
+            +sender : Actor
+            +cc : List~Actor~
+            +receipt_schema : Mapping
+            +receipt : Optional~Mapping~
+        }
+        class MessageEvent
+        class TaskEvent
+        class ApprovalEvent
+        class EventQueue {
+            +cfg : DomainConfig
+            +enqueue(event : Event) Event
+            +popDue(executor_id : String) Optional~Event~
+            +submitReceipt(event_id : String, receipt : Mapping) DuplexEvent
+            +listPending(executor_id : String) List~Event~
+            +createFuture(event : Event) Event
+            +updateFuture(event_id : String, event : Event) Event
+            +deleteFuture(event_id : String)
+            +listFuture() List~Event~
+        }
+        class Scheduler {
+            +cfg : DomainConfig
+            +tick()
+        }
+    }
+
+    namespace Facilities {
         class PeerLink {
+            +cfg : DomainConfig
             +node_id : String
-            +send(to_node, content)
-            +receive(raw) PeerEvent
+            +send(to_node : String, event : MessageEvent)
+            +receive(raw) MessageEvent
         }
         class Middleware {
-            +register(name, source)
-            +emit(source, payload)
-            +requestFeedback(demand)
-            +submitFeedback(demand_id, feedback)
+            +register(name : String, source)
+            +emit(source : String, payload : Mapping)
+            +requestFeedback(event : Event)
+            +submitFeedback(event_id : String, receipt : Mapping)
             +snapshot() Mapping
         }
     }
 
+    Domain *-- DomainConfig : cfg
     Domain *-- Middleware : middleware
     Domain *-- EventQueue : event_queue
     Domain *-- Scheduler : scheduler
-    Domain *-- ApprovalQueue : approvals
     Domain *-- PeerLink : peer_link
     Domain *-- Router : router
     Domain o-- "0..*" Partner : partners
     Domain o-- "0..*" Gig : gigs
 
-    UserEvent --|> Event
-    ScheduleEvent --|> Event
-    ReportEvent --|> Event
-    SelfCheckEvent --|> Event
-    ApprovalEvent --|> Event
-    PeerEvent --|> Event
-
-    EventQueue *-- "0..*" Event
-    Scheduler ..> EventQueue : 定时与前置检查命中后投递 ScheduleEvent
-
+    Human --|> Actor
+    Agent --|> Actor
     Gig --|> Agent
     Partner --|> Agent
     Router --|> Partner
+    Agent --> DomainConfig : cfg
     Partner *-- Workstation : workstation
 
-    Agent ..> Event : 消费与回流 ReportEvent
-    Router ..> EventQueue : 独占未来事件 CRUD 与直通路由
+    SimplexEvent --|> Event
+    DuplexEvent --|> Event
+    MessageEvent --|> DuplexEvent
+    TaskEvent --|> DuplexEvent
+    ApprovalEvent --|> DuplexEvent
+    Event --> "0..1" Actor : executor
+    DuplexEvent --> Actor : sender
+    DuplexEvent o-- "0..*" Actor : cc
+
+    EventQueue --> DomainConfig : cfg
+    EventQueue *-- "0..*" Event
+    Scheduler --> DomainConfig : cfg
+    Scheduler ..> EventQueue : 定时与前置检查命中后投递事件
+    PeerLink --> DomainConfig : cfg
+    PeerLink ..> EventQueue : 验签入站投递 MessageEvent
+
+    Agent ..> Event : 消费事件并按 receipt_schema 提交回执
+    Router ..> EventQueue : 独占未来事件 CRUD
     Router ..> Domain : 独占派发 Gig 与管理 Partner 权限
-    Router ..> ApprovalQueue : 发起审批
+    Router ..> DomainConfig : 独占直通路由与成员配置权限
     Router ..> PeerLink : 跨节点协同
     Router ..> Middleware : 经 CliTool 提交正式对外回复
 
-    ApprovalQueue ..> EventQueue : 结算后投递 ApprovalEvent
-    ApprovalQueue ..> Middleware : 推送待人拍板需求
-    PeerLink ..> EventQueue : 验签入站投递 PeerEvent
-    PeerLink ..> ApprovalQueue : 外发策略门禁
-    EventQueue ..> Middleware : 注册并上报队列流转
+    EventQueue ..> Middleware : 注册并上报队列流转与待人回执需求
     Domain ..> Middleware : 注册并上报代理执行流
