@@ -10,7 +10,7 @@ classDiagram
             -_lock : RLock
             -_context : ContextVar
             -_sink : Optional~Callable~
-            -_in_sink : bool
+            -_in_sink : ContextVar~bool~
             +configure(directory, *, level, max_bytes, backup_count, sink=None)
             +scope(*, domain_id=None, component=None, event_id=None)
             +debug(action : String, *, details=None)
@@ -52,16 +52,15 @@ classDiagram
             <<interface>>
             +id : String
             +name : String
+            +handle(event : Event)*
         }
         class DomainNetwork {
             <<interface>>
-            +discover() List*
-            +handshake(card, grant)*
-            +send(targets, event : Event)*
-            +sendReceipt(target_uid : String, event_id : String, receipt : Mapping)*
-            +publishCardUpdate(card)*
-            +start()*
+            +start(on_packet)*
             +stop()*
+            +discover() List*
+            +send(endpoints : Sequence, raw : bytes) bytes*
+            +status(uid=None) Mapping*
         }
         class DomainHandle {
             +uid : String
@@ -73,11 +72,9 @@ classDiagram
             +outbound_permission : String
             +require_approval : bool
             -_private_key : Optional~bytes~
-            -_network : Optional~DomainNetwork~
             +sign(data : bytes) bytes
             +verify(data : bytes, sig : bytes) bool
             +applyUpdate(signed_update)
-            +send(event : Event)
         }
         class DomainConfig {
             +domain_id : String
@@ -85,7 +82,6 @@ classDiagram
             +listen_endpoint : String
             +workstations_dir : Path
             +memories_dir : Path
-            +direct_routes : Mapping
             +validate()
         }
         class Domain {
@@ -98,8 +94,14 @@ classDiagram
             +event_queue : EventQueue
             +scheduler : Scheduler
             +registerPeer(public_key : bytes, name : String, addresses : Tuple, inbound_permission : String, outbound_permission : String, require_approval : bool) DomainHandle
+            +handshake(card, grant)
+            +send(targets, event : Event)
+            +sendReceipt(target_uid : String, event_id : String, receipt : Mapping)
+            +publishCardUpdate(card)
             +start()
             +stop()
+            -_onPacket(raw : bytes) bytes
+            -_dispatch(event : Event)
         }
     }
 
@@ -107,18 +109,8 @@ classDiagram
         class HybridNetwork {
             +lan : LanChannel
             +tailscale : TailscaleChannel
-            -_self_handle : DomainHandle
-            -_handles : Mapping~String,DomainHandle~
-            -_queue : EventQueue
-            -_seen : Dict
-            +discover() List
-            +handshake(card, grant)
-            +send(targets, event : Event)
-            +sendReceipt(target_uid : String, event_id : String, receipt : Mapping)
-            +publishCardUpdate(card)
-            +start()
-            +stop()
-            -_receive(raw : bytes) bytes
+            -_on_packet : Optional~Callable~
+            -_probes : Dict
         }
         class LanChannel {
             -_endpoint : String
@@ -142,12 +134,13 @@ classDiagram
             <<abstract>>
             +id : String
             +name : String
+            +cfg : DomainConfig
+            +beforeHandle(event : Event) Optional~Actor~
+            +handle(event : Event)*
         }
         class Human
         class Agent {
             <<abstract>>
-            +cfg : DomainConfig
-            +handle(event : Event)
             +cancel()
             +close()
         }
@@ -160,6 +153,12 @@ classDiagram
             +memory_db : Path
         }
         class Router {
+            +bio : String
+            +workstation : Workstation
+            +memory_db : Path
+            +partners : Mapping~String,Partner~
+            +gigs : Mapping~String,Gig~
+            +direct_routes : Mapping~String,String~
             +reply(content : String)
         }
         class Workstation {
@@ -255,29 +254,25 @@ classDiagram
     Domain *-- Middleware : middleware
     Domain *-- EventQueue : event_queue
     Domain *-- Scheduler : scheduler
-    Domain o-- "0..*" Partner : partners
-    Domain o-- "0..*" Gig : gigs
-
-    DomainHandle --> "0..1" DomainNetwork : _network
-    DomainHandle ..> Event : send(event)
-    DomainNetwork ..> EventQueue : 验签并按句柄权限投递入站 Event
+    Domain ..> Event : 收发编排与事件驱动管线
 
     HybridNetwork ..|> DomainNetwork
     HybridNetwork *-- LanChannel : lan
     HybridNetwork *-- TailscaleChannel : tailscale
-    HybridNetwork --> DomainHandle : _self_handle
-    HybridNetwork o-- "0..*" DomainHandle : _handles
-    HybridNetwork --> EventQueue : _queue
 
     Human --|> Actor
     Human ..|> DomainOwner
     Agent --|> Actor
     Gig --|> Agent
     Partner --|> Agent
-    Router --|> Partner
+    Router --|> Agent
     Router ..|> DomainOwner
-    Agent --> DomainConfig : cfg
+    Actor --> DomainConfig : cfg
+    Actor ..> Event : beforeHandle() / handle()
     Partner *-- Workstation : workstation
+    Router *-- Workstation : workstation
+    Router o-- "0..*" Partner : partners
+    Router o-- "0..*" Gig : gigs
 
     SimplexEvent --|> Event
     DuplexEvent --|> Event
@@ -293,11 +288,9 @@ classDiagram
     Scheduler --> DomainConfig : cfg
     Scheduler ..> EventQueue : 定时与前置检查命中后投递事件
 
-    Agent ..> Event : 消费事件并按 receipt_schema 提交回执
+    Human ..> Middleware : 通知前端并收集人工回执
     Router ..> EventQueue : 独占未来事件 CRUD
-    Router ..> Domain : 独占派发 Gig 与管理 Partner／句柄权限
-    Router ..> DomainConfig : 独占直通路由配置权限
-    Router ..> DomainNetwork : 跨节点协同与群组扇出
+    Router ..> Domain : 跨节点协同与群组扇出
     Router ..> Middleware : 经 CliTool 提交正式对外回复
 
     EventQueue ..> Middleware : 注册并上报队列流转与待人回执需求
