@@ -1,25 +1,140 @@
 classDiagram
     direction TB
 
-    class DomainConfig {
-        +domain_id : String
-        +root_dir : Path
-        +workstations_dir : Path
-        +memories_dir : Path
-        +direct_routes : Mapping
-        +peers : Mapping
-        +validate()
+    namespace Utils {
+        class DiagnosticLog {
+            -_logger : Logger
+            -_console : Handler
+            -_file : Handler
+            -_path : Path
+            -_lock : RLock
+            -_context : ContextVar
+            -_sink : Optional~Callable~
+            -_in_sink : bool
+            +configure(directory, *, level, max_bytes, backup_count, sink=None)
+            +scope(*, domain_id=None, component=None, event_id=None)
+            +debug(action : String, *, details=None)
+            +info(action : String, *, details=None)
+            +warn(err, *, action : String)
+            +error(err, *, action : String) Exception
+            -_moveFile(target : Path, max_bytes : int, backup_count : int)
+            -_record(level : String, action : String, err=None, details=None) Mapping
+            -_emit(level : String, action : String, err=None, details=None)
+            -_deliver(record : Mapping)
+        }
+        class AgentAidError {
+            +code : String
+            +retryable : bool
+            +details : Dict
+            -_logged : bool
+        }
+        class ConfigError
+        class InvalidConfigError
+        class ValidationError
+        class SecurityError
+        class IdentityError
+        class AuthenticationError
+        class PermissionDeniedError
+        class ApprovalRequiredError
+        class NetworkError
+        class TransportError
+        class ConnectionTimeoutError
+        class PeerUnreachableError
+        class ProtocolError
+        class StateError
+        class ConflictError
+        class NotFoundError
+        class ClosedError
     }
 
-    class Domain {
-        +cfg : DomainConfig
-        +middleware : Middleware
-        +event_queue : EventQueue
-        +scheduler : Scheduler
-        +peer_link : PeerLink
-        +router : Router
-        +start()
-        +stop()
+    namespace Domain {
+        class DomainOwner {
+            <<interface>>
+            +id : String
+            +name : String
+        }
+        class DomainNetwork {
+            <<interface>>
+            +discover() List*
+            +handshake(card, grant)*
+            +send(targets, event : Event)*
+            +sendReceipt(target_uid : String, event_id : String, receipt : Mapping)*
+            +publishCardUpdate(card)*
+            +start()*
+            +stop()*
+        }
+        class DomainHandle {
+            +uid : String
+            +name : String
+            +public_key : bytes
+            +addresses : Tuple
+            +revision : int
+            +inbound_permission : String
+            +outbound_permission : String
+            +require_approval : bool
+            -_private_key : Optional~bytes~
+            -_network : Optional~DomainNetwork~
+            +sign(data : bytes) bytes
+            +verify(data : bytes, sig : bytes) bool
+            +applyUpdate(signed_update)
+            +send(event : Event)
+        }
+        class DomainConfig {
+            +domain_id : String
+            +root_dir : Path
+            +listen_endpoint : String
+            +workstations_dir : Path
+            +memories_dir : Path
+            +direct_routes : Mapping
+            +validate()
+        }
+        class Domain {
+            +cfg : DomainConfig
+            +owner : DomainOwner
+            +self_handle : DomainHandle
+            +handles : Mapping~String,DomainHandle~
+            +network : DomainNetwork
+            +middleware : Middleware
+            +event_queue : EventQueue
+            +scheduler : Scheduler
+            +registerPeer(public_key : bytes, name : String, addresses : Tuple, inbound_permission : String, outbound_permission : String, require_approval : bool) DomainHandle
+            +start()
+            +stop()
+        }
+    }
+
+    namespace Network {
+        class HybridNetwork {
+            +lan : LanChannel
+            +tailscale : TailscaleChannel
+            -_self_handle : DomainHandle
+            -_handles : Mapping~String,DomainHandle~
+            -_queue : EventQueue
+            -_seen : Dict
+            +discover() List
+            +handshake(card, grant)
+            +send(targets, event : Event)
+            +sendReceipt(target_uid : String, event_id : String, receipt : Mapping)
+            +publishCardUpdate(card)
+            +start()
+            +stop()
+            -_receive(raw : bytes) bytes
+        }
+        class LanChannel {
+            -_endpoint : String
+            -_server : Optional~Server~
+            -_connections : Set
+            +start(on_packet)
+            +stop()
+            +send(endpoint : String, raw : bytes) bytes
+            +discover() List
+        }
+        class TailscaleChannel {
+            +start(on_packet)
+            +stop()
+            +send(endpoint : String, raw : bytes) bytes
+            +discover() List
+        }
     }
 
     namespace Actors {
@@ -75,19 +190,26 @@ classDiagram
             +cc : List~Actor~
             +receipt_schema : Mapping
             +receipt : Optional~Mapping~
+            +validateReceipt(receipt : Mapping)
         }
         class MessageEvent
         class TaskEvent
         class ApprovalEvent
         class EventQueue {
             +cfg : DomainConfig
-            +enqueue(event : Event) Event
+            -_db : Connection
+            +registerOutbound(target_uid : String, event : DuplexEvent)
+            +rejectOutbound(event_id : String)
+            +enqueue(event : Event, *, source_uid : Optional~String~) Event
+            +sourceOf(local_id : String) Optional~Tuple~
+            +get(event_id : String) Event
+            +listPending(executor_id : String) List~Event~
             +popDue(executor_id : String) Optional~Event~
             +submitReceipt(event_id : String, receipt : Mapping) DuplexEvent
-            +listPending(executor_id : String) List~Event~
+            +acceptReceipt(source_uid : String, event_id : String, receipt : Mapping) DuplexEvent
             +createFuture(event : Event) Event
             +updateFuture(event_id : String, event : Event) Event
-            +deleteFuture(event_id : String)
+            +deleteFuture(event_id)
             +listFuture() List~Event~
         }
         class Scheduler {
@@ -97,12 +219,6 @@ classDiagram
     }
 
     namespace Facilities {
-        class PeerLink {
-            +cfg : DomainConfig
-            +node_id : String
-            +send(to_node : String, event : MessageEvent)
-            +receive(raw) MessageEvent
-        }
         class Middleware {
             +register(name : String, source)
             +emit(source : String, payload : Mapping)
@@ -112,20 +228,54 @@ classDiagram
         }
     }
 
+    ConfigError --|> AgentAidError
+    InvalidConfigError --|> ConfigError
+    ValidationError --|> ConfigError
+    SecurityError --|> AgentAidError
+    IdentityError --|> SecurityError
+    AuthenticationError --|> SecurityError
+    PermissionDeniedError --|> SecurityError
+    ApprovalRequiredError --|> SecurityError
+    NetworkError --|> AgentAidError
+    TransportError --|> NetworkError
+    ConnectionTimeoutError --|> TransportError
+    PeerUnreachableError --|> TransportError
+    ProtocolError --|> NetworkError
+    StateError --|> AgentAidError
+    ConflictError --|> StateError
+    NotFoundError --|> StateError
+    ClosedError --|> StateError
+    DiagnosticLog ..> AgentAidError : 记录与防重返回
+
     Domain *-- DomainConfig : cfg
+    Domain *-- DomainOwner : owner
+    Domain *-- DomainHandle : self_handle
+    Domain *-- "0..*" DomainHandle : handles
+    Domain *-- DomainNetwork : network
     Domain *-- Middleware : middleware
     Domain *-- EventQueue : event_queue
     Domain *-- Scheduler : scheduler
-    Domain *-- PeerLink : peer_link
-    Domain *-- Router : router
     Domain o-- "0..*" Partner : partners
     Domain o-- "0..*" Gig : gigs
 
+    DomainHandle --> "0..1" DomainNetwork : _network
+    DomainHandle ..> Event : send(event)
+    DomainNetwork ..> EventQueue : 验签并按句柄权限投递入站 Event
+
+    HybridNetwork ..|> DomainNetwork
+    HybridNetwork *-- LanChannel : lan
+    HybridNetwork *-- TailscaleChannel : tailscale
+    HybridNetwork --> DomainHandle : _self_handle
+    HybridNetwork o-- "0..*" DomainHandle : _handles
+    HybridNetwork --> EventQueue : _queue
+
     Human --|> Actor
+    Human ..|> DomainOwner
     Agent --|> Actor
     Gig --|> Agent
     Partner --|> Agent
     Router --|> Partner
+    Router ..|> DomainOwner
     Agent --> DomainConfig : cfg
     Partner *-- Workstation : workstation
 
@@ -142,14 +292,12 @@ classDiagram
     EventQueue *-- "0..*" Event
     Scheduler --> DomainConfig : cfg
     Scheduler ..> EventQueue : 定时与前置检查命中后投递事件
-    PeerLink --> DomainConfig : cfg
-    PeerLink ..> EventQueue : 验签入站投递 MessageEvent
 
     Agent ..> Event : 消费事件并按 receipt_schema 提交回执
     Router ..> EventQueue : 独占未来事件 CRUD
-    Router ..> Domain : 独占派发 Gig 与管理 Partner 权限
-    Router ..> DomainConfig : 独占直通路由与成员配置权限
-    Router ..> PeerLink : 跨节点协同
+    Router ..> Domain : 独占派发 Gig 与管理 Partner／句柄权限
+    Router ..> DomainConfig : 独占直通路由配置权限
+    Router ..> DomainNetwork : 跨节点协同与群组扇出
     Router ..> Middleware : 经 CliTool 提交正式对外回复
 
     EventQueue ..> Middleware : 注册并上报队列流转与待人回执需求

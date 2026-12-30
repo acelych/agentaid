@@ -185,3 +185,21 @@ AgentRig 已完成 [memrecall](file:///home/acelych/workspace/agentrig/agentrig/
    - 第一版是否先在设计上留出 `NodeIdentity`（节点身份与公钥）+ 标准外部事件信封接口，本机多域先走本地 Socket/Loopback，跨机 E2EE 直连/中继放到后续阶段实现？
 7. **MVP 最小闭环场景**：
    - 选定 1～2 个端到端真实个人助手场景（含前端可视化透视 + 审批 + 定时/子代理），作为起草正式 `docs/PHILOSOPHY.md` 与第一份 `agent-class-model.mmd` 议案的试金石。
+
+---
+
+## 八、后续架构收敛记录（2026-12-28 ～ 2026-12-29）
+
+1. **参与者平权基类 `Actor`**：
+   - 废除按事件来源硬切分（`UserEvent`/`PeerEvent`/`ReportEvent`）及伪本体 `System(Actor)`；
+   - 建立统一基类 `Actor`（仅 `Human` 与 `Agent`），权限锚定在 `(sender, executor)` 身份关系上。
+2. **事件按通信方向严格二分 + 统一回执契约**：
+   - **`SimplexEvent`（单向）**：无 `sender: Actor`、无回执契约，自然承载客观环境与系统信号；
+   - **`DuplexEvent`（双向）**：带 `sender`、`cc`、`receipt_schema` 与 `receipt`，收敛为 `MessageEvent`、`TaskEvent`（含日程与自检，带自定义交付 Schema）与 `ApprovalEvent`（`executor = Human`）；
+   - 取消平行的 `ApprovalQueue`，统一由唯一 `EventQueue` 承接并做回执原子结算。
+3. **域唯一配置真相源 `DomainConfig`（取消空壳 `EventFilter`）**：
+   - 遵循 AgentRig 集中配置纪律，每个 `Domain` 独占一份 `DomainConfig`，所有设施单向消费同一份 `cfg`；
+   - 入队权限安检与透明直通路由由 `EventQueue` 消费 `cfg` 直接完成，不另拆单方法工具类。
+4. **Domain 平等自治 + 分级句柄（名片）社交网络 + 互补组网**：
+   - 明确 Domain 的本质是**可见性与权限边界**而非物理父子归属；挂载其他 Domain 挂的是分级句柄 `DomainHandle`（名片），权限层级与事件模型同构：**Visible（仅可见） / Simplex（单向信号） / Message（双向消息） / Task（委托任务）**，有向可不对称；
+   - 网络层采用**互补组合**而非多选一（例如本地/内网通路负责低延迟与灵活性，Tailscale + 可选自建 DERP 负责穿透内网屏障跨公网组网），诚实承认不同通路的能力边界，不强行伪造最小公约数。
