@@ -77,12 +77,29 @@ classDiagram
             +verify(data : bytes, sig : bytes) bool
             +applyUpdate(signed_update)
         }
+        class Memento {
+            <<value object>>
+            +key : String
+            +version : int
+            +saved_at : datetime.datetime
+            +data : Mapping
+        }
+        class DomainStorage {
+            +domain_dir : pathlib.Path
+            +workspaces_dir : pathlib.Path
+            +log_dir : pathlib.Path
+            +events_db : pathlib.Path
+            +workspacePath(agent_name : String) pathlib.Path
+            +memoryPath(agent_name : String) pathlib.Path
+            +contextPath(agent_name : String) pathlib.Path
+            +save(memento : Memento)
+            +load(key : String) Optional~Memento~
+        }
         class DomainConfig {
-            +domain_id : String
-            +root_dir : pathlib.Path
+            +domain_uid : String
+            +home_dir : pathlib.Path
             +listen_endpoint : String
-            +workstations_dir : pathlib.Path
-            +memories_dir : pathlib.Path
+            +storage : DomainStorage
             +validate()
         }
         class Domain {
@@ -283,6 +300,9 @@ classDiagram
     NotFoundError --|> StateError
     ClosedError --|> StateError
     DiagnosticLog ..> AgentAidError : 记录与防重返回
+
+    DomainConfig *-- DomainStorage : storage
+    DomainStorage ..> Memento : save() / load()
 
     Domain *-- DomainConfig : cfg
     Domain *-- DomainOwner : owner
