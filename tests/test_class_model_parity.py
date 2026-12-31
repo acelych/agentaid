@@ -729,3 +729,101 @@ def test_enum_method_use_is_exempt_but_field_association_is_required(graphs):
     assert any("Python-only: Worker" in issue and "association" in issue for issue in missing_field)
     stale_dep = graphs(code, diagram + "Worker ..> Mode : defaultMode()\n", ownership)
     assert any("model-only: Worker" in issue and "defaultMode()" in issue for issue in stale_dep)
+
+
+@pytest.mark.unit
+def test_holding_relation_requires_declared_field_in_class_block(graphs):
+    code = """
+        from .types import Part
+        class Holder:
+            def __init__(self, items: list[Part]):
+                self.items = items
+        """
+    ownership = {("Holder", "items", "Part"): "aggregation"}
+    missing_field_diagram = """\
+        class Holder {
+            +other : str
+        }
+        Holder o-- "0..*" Part : items
+        """
+    issues = graphs(code, missing_field_diagram, ownership)
+    assert any("missing field declaration for relation" in issue and "items" in issue for issue in issues), issues
+
+    declared_diagram = """\
+        class Holder {
+            +items : List~Part~
+        }
+        Holder o-- "0..*" Part : items
+        """
+    assert graphs(code, declared_diagram, ownership) == []
+
+
+@pytest.mark.unit
+def test_protocol_implementation_inherits_interface_dependencies(graphs):
+    code = """
+        from typing import Protocol
+        from .types import Part
+        class Contract(Protocol):
+            def accept(self, item: Part) -> None: ...
+        class Impl(Contract):
+            def accept(self, item: Part) -> None:
+                return None
+        """
+    diagram = """\
+        class Contract {
+            +accept(item : Part)*
+        }
+        class Impl
+        Impl ..|> Contract
+        Contract ..> Part : accept()
+        """
+    assert graphs(code, diagram) == []
+
+
+@pytest.mark.unit
+def test_exception_construction_is_exempt_but_type_inspection_is_tracked(graphs):
+    code = """
+        class DomainError(Exception):
+            pass
+        class Validator:
+            def check(self, ok: bool):
+                if not ok:
+                    raise DomainError("bad")
+        class Handler:
+            def inspect(self, err):
+                return isinstance(err, DomainError)
+        """
+    diagram = """\
+        class DomainError
+        class Validator {
+            +check(ok : bool)
+        }
+        class Handler {
+            +inspect(err)
+        }
+        Handler ..> DomainError : inspect()
+        """
+    assert graphs(code, diagram) == []
+
+
+@pytest.mark.unit
+def test_unqualified_external_field_type_is_rejected_in_model(graphs):
+    code = """
+        class Worker:
+            def __init__(self):
+                self._rig = None
+        """
+    bad_diagram = """\
+        class Worker {
+            -_rig : Optional~RigAgent~
+        }
+        """
+    issues = graphs(code, bad_diagram)
+    assert any("unqualified external field type 'RigAgent'" in issue for issue in issues), issues
+
+    good_diagram = """\
+        class Worker {
+            -_rig : Optional~agentrig.Agent~
+        }
+        """
+    assert graphs(code, good_diagram) == []

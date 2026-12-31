@@ -47,10 +47,19 @@ class MermaidRelations:
         rf"\s*(?:{COUNT}\s*)?({NAME})(?:\s*:\s*(.+))?"
     )
     RELATION_COMMENT = re.compile(r"%%\s*relation\s*:\s*")
+    PRIMITIVE_TYPES = frozenset({
+        "String", "str", "int", "float", "bool", "bytes", "None", "Object", "Any", "void",
+        "Optional", "Union", "List", "list", "Dict", "dict", "Set", "set", "Tuple", "tuple",
+        "Mapping", "Sequence", "Iterable", "Iterator", "Callable", "Type", "type",
+    })
+    TYPE_TOKEN = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 
     def __init__(self, path):
         self.classes = set()
+        self.blocks = set()
         self.members = defaultdict(set)
+        self.fields = defaultdict(set)
+        self.field_types = []
         self.relations = []
         self.issues = []
         owner = None
@@ -70,8 +79,14 @@ class MermaidRelations:
             if owner:
                 if line == "}":
                     owner = None
-                elif member := re.match(rf"[+#-]?\s*({self.NAME})", line):
+                elif member := re.match(rf"[+#-]?\s*({self.NAME})(\s*\()?", line):
                     self.members[owner].add(member[1])
+                    if not member[2]:
+                        self.fields[owner].add(member[1])
+                        if ":" in line:
+                            type_expr = line.split(":", 1)[1].strip()
+                            if type_expr:
+                                self.field_types.append((owner, member[1], type_expr, location))
                 continue
             if declaration := re.fullmatch(rf"class\s+({self.NAME})(\s*\{{)?", line):
                 if declaration[1] in self.classes:
@@ -79,6 +94,7 @@ class MermaidRelations:
                 self.classes.add(declaration[1])
                 if declaration[2]:
                     owner = declaration[1]
+                    self.blocks.add(owner)
             elif edge := self.parseRelation(line, location):
                 self.relations.append(edge)
             elif re.search(r"--|\.\.|\|[<>]|[<>]\|", line):
@@ -97,6 +113,38 @@ class MermaidRelations:
             if key in seen:
                 self.issues.append(f"duplicate relation: {edge.describe()} and {seen[key]}")
             seen[key] = edge.location
+        parents = defaultdict(set)
+        for edge in self.relations:
+            if edge.kind in {"generalization", "implementation"}:
+                parents[edge.left].add(edge.right)
+
+        def declaredFields(name):
+            found = set()
+            seen_nodes = set()
+            stack = [name]
+            while stack:
+                current = stack.pop()
+                if current in seen_nodes:
+                    continue
+                seen_nodes.add(current)
+                found |= {field.lstrip("_") for field in self.fields.get(current, ())}
+                stack.extend(parents.get(current, ()))
+            return found
+
+        for edge in self.relations:
+            if (edge.kind in {"composition", "aggregation", "association"}
+                    and edge.left in self.blocks
+                    and edge.role
+                    and re.fullmatch(self.NAME, edge.role)
+                    and edge.role.lstrip("_") not in declaredFields(edge.left)):
+                self.issues.append(f"missing field declaration for relation: {edge.describe()}")
+        for owner_name, field_name, type_expr, location in self.field_types:
+            for token in self.TYPE_TOKEN.findall(type_expr):
+                if "." in token or token in self.PRIMITIVE_TYPES or token in self.classes:
+                    continue
+                self.issues.append(
+                    f"unqualified external field type {token!r} on {owner_name}.{field_name} @ {location}"
+                )
 
     @classmethod
     def parseRelation(cls, line, location):
@@ -341,6 +389,7 @@ class PythonRelations:
                     self.checkProtocol(owner, base, location)
         self.protocols = protocols
         self.enums = self.enumNames()
+        self.exceptions = self.exceptionNames()
 
         # Solve field and return types across methods without importing production modules.
         # The finite set of (class, multiplicity, type-object) facts only grows.
@@ -444,6 +493,8 @@ class PythonRelations:
         for edge in self.uses:
             if (edge.left, edge.right) in owned_pairs or edge.right in self.enums:
                 continue
+            if edge.right in self.exceptions and "[construction]" in edge.location:
+                continue
             groups[edge.left, edge.right, edge.role].append(edge.location)
         for (left, right, role), locations in sorted(groups.items()):
             sites = list(dict.fromkeys(locations))
@@ -456,6 +507,22 @@ class PythonRelations:
             self.short(owner) for owner in self.symbols.classes
             if any(self.symbols.resolve(dotted(base), self.symbols.bindings[ancestor.rpartition('.')[0]])
                    in {"enum.Enum", "enum.IntEnum", "enum.StrEnum", "enum.Flag", "enum.IntFlag"}
+                   for ancestor in self.ancestors(owner) for base in self.symbols.classes[ancestor].bases)
+        }
+
+    def exceptionNames(self):
+        builtin_exceptions = {
+            "BaseException", "Exception", "ArithmeticError", "AssertionError",
+            "AttributeError", "EOFError", "ImportError", "LookupError",
+            "IndexError", "KeyError", "MemoryError", "NameError", "OSError",
+            "RuntimeError", "NotImplementedError", "StopIteration",
+            "SyntaxError", "SystemError", "TypeError", "ValueError", "Warning",
+        }
+        qualified_exceptions = builtin_exceptions | {f"builtins.{name}" for name in builtin_exceptions}
+        return {
+            self.short(owner) for owner in self.symbols.classes
+            if any(self.symbols.resolve(dotted(base), self.symbols.bindings[ancestor.rpartition('.')[0]])
+                   in qualified_exceptions
                    for ancestor in self.ancestors(owner) for base in self.symbols.classes[ancestor].bases)
         }
 
@@ -956,7 +1023,7 @@ def compareRelations(model, source):
     held_targets = defaultdict(set)
     owned_targets = defaultdict(set)
     for edge in source:
-        if edge.kind == "generalization":
+        if edge.kind in {"generalization", "implementation"}:
             generalization_parents[edge.left].add(edge.right)
         elif edge.kind in {"composition", "aggregation", "association"}:
             held_targets[edge.left].add(edge.right)
