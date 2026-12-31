@@ -3,14 +3,14 @@ classDiagram
 
     namespace Utils {
         class DiagnosticLog {
-            -_logger : Logger
-            -_console : Handler
-            -_file : Handler
-            -_path : Path
-            -_lock : RLock
-            -_context : ContextVar
+            -_logger : logging.Logger
+            -_console : logging.Handler
+            -_file : logging.Handler
+            -_path : pathlib.Path
+            -_lock : threading.RLock
+            -_context : contextvars.ContextVar
             -_sink : Optional~Callable~
-            -_in_sink : ContextVar~bool~
+            -_in_sink : contextvars.ContextVar~bool~
             +configure(directory, *, level, max_bytes, backup_count, sink=None)
             +scope(*, domain_id=None, component=None, event_id=None)
             +debug(action : String, *, details=None)
@@ -78,10 +78,10 @@ classDiagram
         }
         class DomainConfig {
             +domain_id : String
-            +root_dir : Path
+            +root_dir : pathlib.Path
             +listen_endpoint : String
-            +workstations_dir : Path
-            +memories_dir : Path
+            +workstations_dir : pathlib.Path
+            +memories_dir : pathlib.Path
             +validate()
         }
         class Domain {
@@ -114,7 +114,7 @@ classDiagram
         }
         class LanChannel {
             -_endpoint : String
-            -_server : Optional~Server~
+            -_server : Optional~asyncio.Server~
             -_connections : Set
             +start(on_packet)
             +stop()
@@ -135,37 +135,44 @@ classDiagram
             +id : String
             +name : String
             +cfg : DomainConfig
-            +beforeHandle(event : Event) Optional~Actor~
             +handle(event : Event)*
         }
         class Human
         class Agent {
             <<abstract>>
+            +bio : String
+            +workspace : pathlib.Path
+            +memory_db : pathlib.Path
+            +clits : ClitsManager
+            -_rig : Optional~agentrig.Agent~
+            -_context : Optional~agentrig.AgentContext~
+            +start()
             +cancel()
             +close()
-        }
-        class Gig {
-            +prompt : String
+            -_runWithResume(event : Event) Optional~Mapping~
         }
         class Partner {
-            +bio : String
-            +workstation : Workstation
-            +memory_db : Path
+            +project_grants : Tuple~Tuple~
+            +grantProject(path : Path, writable : bool)
+            +revokeProject(path : Path)
+        }
+        class RouteRule {
+            <<value object>>
+            +id : String
+            +priority : int
+            +match : Mapping
+            +action : String
+            +target_partner : Optional~String~
+            +matches(event : Event) bool
         }
         class Router {
-            +bio : String
-            +workstation : Workstation
-            +memory_db : Path
             +partners : Mapping~String,Partner~
-            +gigs : Mapping~String,Gig~
-            +direct_routes : Mapping~String,String~
-            +reply(content : String)
-        }
-        class Workstation {
-            +path : Path
-            +project_grants : Tuple~Tuple~
-            +grantProject(path, writable)
-            +revokeProject(path)
+            +route_rules : List~RouteRule~
+            +addPartner(partner : Partner)
+            +removePartner(name : String)
+            +setRouteRule(rule : RouteRule)
+            +removeRouteRule(rule_id : String)
+            +route(event : Event) Optional~Partner~
         }
     }
 
@@ -176,9 +183,9 @@ classDiagram
             +name : String
             +description : String
             +executor : Optional~Actor~
-            +trigger_at : Optional~datetime~
+            +trigger_at : Optional~datetime.datetime~
             +parent_id : Optional~String~
-            +created_at : datetime
+            +created_at : datetime.datetime
         }
         class SimplexEvent {
             +source : String
@@ -196,7 +203,7 @@ classDiagram
         class ApprovalEvent
         class EventQueue {
             +cfg : DomainConfig
-            -_db : Connection
+            -_db : sqlite3.Connection
             +registerOutbound(target_uid : String, event : DuplexEvent)
             +rejectOutbound(event_id : String)
             +enqueue(event : Event, *, source_uid : Optional~String~) Event
@@ -224,6 +231,12 @@ classDiagram
             +requestFeedback(event : Event)
             +submitFeedback(event_id : String, receipt : Mapping)
             +snapshot() Mapping
+        }
+        class ClitsManager {
+            -_tools : Dict~String,Type~
+            +register(name : String, tool_cls : Type, *, roles : Tuple)
+            +mount(builder, *, role : String, context : Mapping)
+            +listTools(role : String) List~String~
         }
     }
 
@@ -263,16 +276,15 @@ classDiagram
     Human --|> Actor
     Human ..|> DomainOwner
     Agent --|> Actor
-    Gig --|> Agent
     Partner --|> Agent
     Router --|> Agent
     Router ..|> DomainOwner
     Actor --> DomainConfig : cfg
-    Actor ..> Event : beforeHandle() / handle()
-    Partner *-- Workstation : workstation
-    Router *-- Workstation : workstation
+    Actor ..> Event : handle()
+    Agent --> ClitsManager : clits
+    RouteRule ..> Event : matches()
     Router o-- "0..*" Partner : partners
-    Router o-- "0..*" Gig : gigs
+    Router *-- "0..*" RouteRule : route_rules
 
     SimplexEvent --|> Event
     DuplexEvent --|> Event
@@ -281,7 +293,7 @@ classDiagram
     ApprovalEvent --|> DuplexEvent
     Event --> "0..1" Actor : executor
     DuplexEvent --> Actor : sender
-    DuplexEvent o-- "0..*" Actor : cc
+    DuplexEvent --> "0..*" Actor : cc
 
     EventQueue --> DomainConfig : cfg
     EventQueue *-- "0..*" Event
