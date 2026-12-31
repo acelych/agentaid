@@ -17,7 +17,7 @@ classDiagram
             +info(action : String, *, details=None)
             +warn(err, *, action : String)
             +error(err, *, action : String) Exception
-            -_moveFile(target : Path, max_bytes : int, backup_count : int)
+            -_moveFile(target : pathlib.Path, max_bytes : int, backup_count : int)
             -_record(level : String, action : String, err=None, details=None) Mapping
             -_emit(level : String, action : String, err=None, details=None)
             -_deliver(record : Mapping)
@@ -52,6 +52,7 @@ classDiagram
             <<interface>>
             +id : String
             +name : String
+            +route(event : Event) Optional~Actor~*
             +handle(event : Event)*
         }
         class DomainNetwork {
@@ -91,6 +92,7 @@ classDiagram
             +handles : Mapping~String,DomainHandle~
             +network : DomainNetwork
             +middleware : Middleware
+            +event_store : EventStore
             +event_queue : EventQueue
             +scheduler : Scheduler
             +registerPeer(public_key : bytes, name : String, addresses : Tuple, inbound_permission : String, outbound_permission : String, require_approval : bool) DomainHandle
@@ -101,7 +103,7 @@ classDiagram
             +start()
             +stop()
             -_onPacket(raw : bytes) bytes
-            -_dispatch(event : Event)
+            -_dispatch(event_id : String)
         }
     }
 
@@ -135,6 +137,7 @@ classDiagram
             +id : String
             +name : String
             +cfg : DomainConfig
+            +route(event : Event) Optional~Actor~
             +handle(event : Event)*
         }
         class Human
@@ -153,8 +156,8 @@ classDiagram
         }
         class Partner {
             +project_grants : Tuple~Tuple~
-            +grantProject(path : Path, writable : bool)
-            +revokeProject(path : Path)
+            +grantProject(path : pathlib.Path, writable : bool)
+            +revokeProject(path : pathlib.Path)
         }
         class RouteRule {
             <<value object>>
@@ -172,16 +175,25 @@ classDiagram
             +removePartner(name : String)
             +setRouteRule(rule : RouteRule)
             +removeRouteRule(rule_id : String)
-            +route(event : Event) Optional~Partner~
         }
     }
 
     namespace Events {
+        class EventState {
+            <<enumeration>>
+            PENDING = 0
+            RUNNING = 1
+            COMPLETED = 2
+            FAILED = 3
+            REJECTED = 4
+            CANCELLED = 5
+        }
         class Event {
             <<abstract>>
             +id : String
             +name : String
             +description : String
+            +state : EventState
             +executor : Optional~Actor~
             +trigger_at : Optional~datetime.datetime~
             +parent_id : Optional~String~
@@ -189,6 +201,10 @@ classDiagram
         }
         class SimplexEvent {
             +source : String
+        }
+        class ReceiptEvent {
+            +ref_event_id : String
+            +receipt : Mapping
         }
         class DuplexEvent {
             <<abstract>>
@@ -201,25 +217,34 @@ classDiagram
         class MessageEvent
         class TaskEvent
         class ApprovalEvent
-        class EventQueue {
+        class EventStore {
             +cfg : DomainConfig
             -_db : sqlite3.Connection
+            +save(event : Event, *, source_uid : Optional~String~) Event
+            +get(event_id : String) Event
+            +updateState(event_id : String, state : EventState) Event
+            +sourceOf(local_id : String) Optional~Tuple~
             +registerOutbound(target_uid : String, event : DuplexEvent)
             +rejectOutbound(event_id : String)
-            +enqueue(event : Event, *, source_uid : Optional~String~) Event
-            +sourceOf(local_id : String) Optional~Tuple~
-            +get(event_id : String) Event
-            +listPending(executor_id : String) List~Event~
-            +popDue(executor_id : String) Optional~Event~
             +submitReceipt(event_id : String, receipt : Mapping) DuplexEvent
             +acceptReceipt(source_uid : String, event_id : String, receipt : Mapping) DuplexEvent
             +createFuture(event : Event) Event
             +updateFuture(event_id : String, event : Event) Event
-            +deleteFuture(event_id)
+            +deleteFuture(event_id : String)
             +listFuture() List~Event~
+        }
+        class EventQueue {
+            +store : EventStore
+            -_lanes : Dict~String,List~
+            +enqueue(event_id : String, executor_id : String)
+            +listPending(executor_id : String) List~String~
+            +popDue(executor_id : String) Optional~String~
+            +cancel(event_id : String)
         }
         class Scheduler {
             +cfg : DomainConfig
+            +store : EventStore
+            +queue : EventQueue
             +tick()
         }
     }
@@ -265,9 +290,10 @@ classDiagram
     Domain *-- "0..*" DomainHandle : handles
     Domain *-- DomainNetwork : network
     Domain *-- Middleware : middleware
+    Domain *-- EventStore : event_store
     Domain *-- EventQueue : event_queue
     Domain *-- Scheduler : scheduler
-    Domain ..> Event : 收发编排与事件驱动管线
+    Domain ..> Event : 收发编排、路由分流与回执投递
 
     HybridNetwork ..|> DomainNetwork
     HybridNetwork *-- LanChannel : lan
@@ -280,30 +306,34 @@ classDiagram
     Router --|> Agent
     Router ..|> DomainOwner
     Actor --> DomainConfig : cfg
-    Actor ..> Event : handle()
+    Actor ..> Event : route() / handle()
     Agent --> ClitsManager : clits
     RouteRule ..> Event : matches()
     Router o-- "0..*" Partner : partners
     Router *-- "0..*" RouteRule : route_rules
 
     SimplexEvent --|> Event
+    ReceiptEvent --|> SimplexEvent
     DuplexEvent --|> Event
     MessageEvent --|> DuplexEvent
     TaskEvent --|> DuplexEvent
     ApprovalEvent --|> DuplexEvent
+    Event --> EventState : state
     Event --> "0..1" Actor : executor
     DuplexEvent --> Actor : sender
     DuplexEvent --> "0..*" Actor : cc
 
-    EventQueue --> DomainConfig : cfg
-    EventQueue *-- "0..*" Event
+    EventStore --> DomainConfig : cfg
+    EventStore *-- "0..*" Event
+    EventQueue --> EventStore : store
     Scheduler --> DomainConfig : cfg
-    Scheduler ..> EventQueue : 定时与前置检查命中后投递事件
+    Scheduler --> EventStore : store
+    Scheduler --> EventQueue : queue
 
     Human ..> Middleware : 通知前端并收集人工回执
-    Router ..> EventQueue : 独占未来事件 CRUD
+    Router ..> EventStore : 独占未来事件 CRUD
     Router ..> Domain : 跨节点协同与群组扇出
     Router ..> Middleware : 经 CliTool 提交正式对外回复
 
-    EventQueue ..> Middleware : 注册并上报队列流转与待人回执需求
+    EventStore ..> Middleware : 注册并上报事件状态流转与待人回执需求
     Domain ..> Middleware : 注册并上报代理执行流
